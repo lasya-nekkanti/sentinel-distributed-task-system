@@ -1,194 +1,123 @@
-# Sentinel — Distributed Task Execution System
+# Sentinel — Redis-backed task queue
 
-Sentinel is a **distributed, asynchronous task execution system** inspired by platforms like **Celery** and **Google Cloud Tasks**.  
-It allows clients to submit computational tasks via a REST API, enqueue them with priorities, and execute them asynchronously using scalable worker nodes.
+Sentinel is a small interview-ready example of asynchronous background work. A client submits one of a few safe tasks to a FastAPI API. Redis holds a priority queue and task records, and one or more Python workers execute the tasks.
 
-This project demonstrates **distributed systems fundamentals**, **backend engineering**, and **production-style system design**.
+It intentionally favours readable code over production-grade distributed-systems machinery.
 
----
+## Problem statement
 
-##  Key Features
+Web requests should return quickly even when work takes time. Sentinel separates submission from execution: the API stores work in Redis and workers process it later. It demonstrates validation, priorities, state transitions, retries, Docker Compose, and a small dashboard.
 
--  Asynchronous task execution (producer–consumer model)
--  Priority-based scheduling using Redis Sorted Sets
--  Horizontally scalable workers
--  Centralized task state & metrics
--  REST API with OpenAPI documentation
--  Fully containerized using Docker & Docker Compose
+## Architecture
 
----
-
-##  System Architecture
-```sql
-+----------+
-|  Client  |
-+----------+
-     |
-     | HTTP
-     v
-+----------------------+
-|   FastAPI (API)      |
-|  - Submit Task       |
-|  - Get Stats         |
-+----------------------+
-     |
-     | Redis (Queue + State)
-     v
-+----------------------+
-|        Redis         |
-|  - Sorted Set Queue  |
-|  - Task Status       |
-|  - Metrics Counters  |
-+----------------------+
-     |
-     v
-+----------------------+
-|   Worker Pool        |
-|  +----------------+  |
-|  |    Worker 1    |  |
-|  +----------------+  |
-|  |    Worker 2    |  |
-|  +----------------+  |
-|  |    Worker N    |  |
-|  +----------------+  |
-|    Execute Tasks     |
-+----------------------+
-
+```text
+Browser / API client
+        | HTTP
+        v
+FastAPI API + dashboard
+        | atomic Redis transaction on submission
+        v
+Redis: sorted-set queue + task records + status index
+        | pop next priority task
+        v
+Worker 1 / Worker 2 / ... Worker N
+        | execute a known handler, save result/status
+        +------------------------------> Redis
 ```
 
----
+## Technology stack
 
-##  Design Decisions
+- Python 3.10, FastAPI, Pydantic
+- Redis 7 sorted set and simple Redis transactions
+- Python background worker loop
+- Docker Compose
+- Plain HTML, CSS, and JavaScript dashboard (no frontend build system)
 
-### Why Redis?
-- Extremely fast, in-memory data store
-- Redis **Sorted Sets** naturally implement priority queues
-- Centralized shared state for API & workers
-- Widely used in real-world distributed systems
+## Features actually implemented
 
-### Task Scheduling Strategy
-- Tasks are stored in a Redis Sorted Set
-- Score calculation:
-score= (-priority*LARGE_CONSTANT)+timestamp
-- Guarantees:
-- Higher-priority tasks execute first
-- FIFO order for tasks with the same priority
+- Priority scheduling: priorities 0–10; a higher number is popped first, with creation time as the tie-breaker.
+- Atomic initial storage: one Redis transaction stores the queue member, full task record, status index, and recent-task index.
+- Safe task registry: `text_analysis`, `prime_numbers`, `sha256`, and `simulate`.
+- Bounded payloads: text is limited to 10,000 characters; prime ranges are limited to 20,000 values within 0–100,000; simulated duration is at most five seconds.
+- Task state, retries, timestamps, result, and errors persisted in Redis.
+- Dashboard at `http://localhost:8000` with polling every three seconds.
+- Simple retry policy: failures are retried up to three times with blocking exponential delays of 2, 4, and 8 seconds.
 
-### Delivery Semantics
-- **At-least-once delivery**
-- Tasks may retry on failure
-- Suitable for idempotent workloads
+## Run it
 
----
+Prerequisites: Docker and Docker Compose.
 
-## API Endpoints
-
-### ➕ Submit Task
-**POST /submit-task**
-
-Request:
-```json
-{
-"payload": { "job": "example-task" },
-"priority": 5
-}
-```
-
-Response:
-```json
-{
-  "task_id": "uuid",
-  "status": "QUEUED"
-}
-```
-
----
-
-## System Statistics
-
-### GET /stats
-Response:
-```json
-{
-  "queue_size": 0,
-  "status_counts": {
-    "QUEUED": 0,
-    "IN_PROGRESS": 1,
-    "COMPLETED": 2,
-    "FAILED": 0
-  }
-}
-```
----
-
-## Running the Project Locally
-Prerequisites
-- Docker
-- Docker Compose (or Colima + Docker CLI on macOS)
-
-Start the System:
 ```bash
 docker compose up --build
 ```
 
-Open API Documentation: 
+Open the dashboard at `http://localhost:8000`, or OpenAPI at `http://localhost:8000/docs`.
+
+To run checks without Docker (after installing `requirements.txt`):
+
 ```bash
-http://localhost:8000/docs
+python3 -m unittest discover -s tests -v
 ```
 
----
+## API
 
-### Scaling Workers
-Sentinel supports horizontal scaling of workers.
+| Method | Endpoint | Purpose |
+| --- | --- | --- |
+| `POST` | `/submit-task` | Validate and queue a task (returns `201`) |
+| `GET` | `/tasks/{task_id}` | Get one task, including status and result (`404` if absent) |
+| `GET` | `/tasks/recent?limit=20` | Get 1–100 most recently submitted tasks |
+| `GET` | `/stats` | Counts for submitted, queued, running, completed, and failed tasks |
+
+Example text analysis:
+
 ```bash
-docker compose up --scale worker=3
+curl -X POST http://localhost:8000/submit-task \
+  -H 'content-type: application/json' \
+  -d '{"task_type":"text_analysis","payload":{"text":"Hello Sentinel hello"},"priority":7}'
 ```
 
----
+Example primes:
 
-## Fault Tolerance Demonstration
-- Submit tasks via the API
-- Kill a worker container while tasks are processing
-- Remaining workers continue execution
-- Tasks remain safe in Redis until completed
-This demonstrates resilience to worker failures.
-
----
-
-## Project Structure
 ```bash
-sentinel/
-├── api/                # FastAPI service
-│   ├── main.py
-│   └── Dockerfile
-├── worker/             # Background task workers
-│   ├── worker.py
-│   └── Dockerfile
-├── common/             # Shared logic
-│   ├── models.py
-│   ├── redis_queue.py
-│   └── __init__.py
-├── docker-compose.yml
-├── requirements.txt
-└── README.md
+curl -X POST http://localhost:8000/submit-task \
+  -H 'content-type: application/json' \
+  -d '{"task_type":"prime_numbers","payload":{"start":2,"end":50},"priority":4}'
 ```
 
----
+Example deterministic retry demonstration (fails twice, then succeeds):
 
-## Future Improvements
-- Retry logic with exponential backoff
-- Dead-letter queue for failed tasks
-- Task result persistence
-- Authentication & rate limiting
-- Real-time monitoring dashboard
-- Exactly-once execution guarantees
+```json
+{"task_type":"simulate","payload":{"duration_seconds":1,"failures_before_success":2},"priority":5}
+```
 
----
+## Scale workers
 
-## What This Project Demonstrates
-- Distributed systems architecture
-- Asynchronous processing
-- Priority queue design
-- Redis as a message broker
-- Dockerized microservices
-- Production-grade backend practices
+The worker service has no fixed container name, so Compose can create multiple workers:
+
+```bash
+docker compose up --build --scale worker=3
+docker compose ps
+```
+
+All workers share Redis and compete for the next queue item. One worker processes one task at a time.
+
+## Important limitations
+
+- This project does **not** guarantee at-least-once delivery or worker-crash recovery. `ZPOPMIN` removes a task before the worker records `RUNNING`; a crash after that pop can leave a task stuck or lost.
+- A retry waits inside its worker. That worker does no other work during the 2/4/8-second delay, and a crash during that delay can lose the retry.
+- Tasks and results stay in Redis forever; there is no expiration, cleanup, persistence configuration, dead-letter queue, authentication, or rate limiting.
+- Status counting scans the Redis status hash, which is appropriate for this small demo but not for a very large workload.
+- Same-priority FIFO uses timestamps and is practical here, but equal timestamps are not a strict global ordering guarantee.
+
+Possible next steps, after discussing reliability requirements, are an explicit processing list/lease, delayed retry queue, result expiry, and idempotency keys.
+
+## Project structure
+
+```text
+common/           shared Task model, Redis operations, and handlers
+worker/           polling worker loop and Dockerfile
+web/              FastAPI-served dashboard assets
+tests/            focused standard-library test suite
+main.py           FastAPI routes and validation
+docker-compose.yml services and worker scaling configuration
+```

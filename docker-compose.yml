@@ -23,12 +23,10 @@ services:
     build:
       context: .
       dockerfile: worker/Dockerfile
-    container_name: sentinel-worker
     environment:
       - REDIS_HOST=redis
       - REDIS_PORT=6379
       - REDIS_DB=0
     depends_on:
       - redis
-
 

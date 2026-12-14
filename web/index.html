@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sentinel | Task Dashboard</title><link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <main>
+    <header><div><p class="eyebrow">SENTINEL / REDIS WORKERS</p><h1>Task dashboard</h1><p class="muted">Submit safe background jobs and watch workers process them.</p></div><span id="connection" class="pill">Loading…</span></header>
+    <section class="stats" aria-label="Task statistics">
+      <article><span>Total submitted</span><strong id="total">—</strong></article><article><span>Queued</span><strong id="queued">—</strong></article><article><span>Running</span><strong id="running">—</strong></article><article><span>Completed</span><strong id="completed">—</strong></article><article><span>Failed</span><strong id="failed">—</strong></article>
+    </section>
+    <section class="grid">
+      <form id="task-form" class="panel"><div class="panel-heading"><h2>Submit a task</h2><p>Inputs are validated and limited by the API.</p></div>
+        <label>Task type<select id="task-type" name="task_type"><option value="text_analysis">Text analysis</option><option value="prime_numbers">Prime numbers</option><option value="sha256">SHA-256 hash</option><option value="simulate">Simulated workload</option></select></label>
+        <label>Payload (JSON)<textarea id="payload" name="payload" rows="7" spellcheck="false">{"text":"Sentinel makes background work understandable."}</textarea></label>
+        <label>Priority <input id="priority" name="priority" type="number" min="0" max="10" value="5"></label><button type="submit">Queue task</button><p id="form-message" class="message" role="status"></p>
+      </form>
+      <aside class="panel details"><div class="panel-heading"><h2>Selected task</h2><p id="selected-hint">Select a task below to inspect it.</p></div><pre id="task-detail">No task selected.</pre></aside>
+    </section>
+    <section class="panel table-panel"><div class="panel-heading"><h2>Recent tasks</h2><p>Refreshes every 3 seconds.</p></div><div class="table-wrap"><table><thead><tr><th>Type</th><th>Status</th><th>Priority</th><th>Retries</th><th>Result / error</th><th></th></tr></thead><tbody id="tasks"><tr><td colspan="6" class="empty">Loading tasks…</td></tr></tbody></table></div></section>
+  </main><script src="/static/app.js"></script>
+</body></html>
