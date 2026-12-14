@@ -1,58 +1,49 @@
-# Sentinel changes guide
+# Changes guide
 
-This guide explains the upgrade in interview-friendly terms.
+This document explains the targeted reliability pass after the first Sentinel version.
 
-## Files changed or added
+## What changed and why
 
-| File | Change and reason |
-| --- | --- |
-| `main.py` | Reworked the FastAPI API: validates supported tasks, serves the dashboard, and exposes task and recent-task queries. |
-| `api/main.py` | Added a compatibility import so the API location is no longer an empty, confusing file. |
-| `common/models.py` | Expanded `Task` from a queue message into a persisted task record with type, timestamps, retries, result, and error. |
-| `common/redis_queue.py` | Stores task records in Redis, atomically creates new tasks, and provides queue/status/result helpers. |
-| `common/task_handlers.py` | Added a small registry of safe task functions. |
-| `worker/worker.py` | Replaced random simulation with real handler execution and deterministic retries. |
-| `docker-compose.yml` | Removed the worker `container_name`, allowing `--scale worker=N`. |
-| `web/` | Added the FastAPI-served dashboard markup, styles, and browser code. |
-| `tests/test_sentinel.py` | Added understandable tests using a tiny in-memory Redis double. |
-| `README.md` | Corrected claims and documented setup, API, examples, scaling, and limitations. |
-| `CHANGES_GUIDE.md` | This change-by-change learning guide. |
+| File | Change | Why it matters |
+| --- | --- | --- |
+| `common/models.py` | Added sequence, attempts, and next retry time. | Separates total executions from scheduled retries and makes the dashboard truthful. |
+| `common/redis_queue.py` | Replaced timestamp/multiplier score with a sequence-based sorted-set member; added `RETRYING`. | Gives strict priority and FIFO ties without depending on timestamp magnitude. |
+| `worker/worker.py` | Fixed retry count, logs attempts, saves retry state before sleeping, removes redundant queue-size poll. | Terminal failure is now 3 retries/4 attempts; state is accurate during delay. |
+| `main.py` | Exposes the new metadata and retrying stat; permits deliberate retry exhaustion. | API/dashboard clients see the actual lifecycle. |
+| `docker-compose.yml` | Added AOF, a named Redis volume, health check, healthy dependencies, configurable ports. | Normal recreation retains Redis data and services start in a safer order. |
+| `web/` | Shows retrying counts, attempts, timestamps, result/errors, and demo presets. | Makes interview demonstrations faster and clearer. |
+| `tests/test_sentinel.py` | Added FIFO, retry lifecycle, terminal failure, real Redis concurrent dequeue/reconnect checks. | Tests the specific correctness claims the project makes. |
+| `README.md` | Rewritten around the final behaviour and limitations. | Avoids claims the implementation cannot support. |
+| `INTERVIEW_GUIDE.md` | Added concise speaking notes and question practice. | Keeps preparation within a few focused hours. |
 
-## New concepts in plain language
+## Important new concepts
 
-- **Task handler registry:** a dictionary from a safe name such as `sha256` to a Python function. This is safer and easier to explain than accepting code from clients.
-- **Redis sorted set:** stores each task ID with a numeric score. Sentinel makes higher priorities have lower scores so `ZPOPMIN` selects them first.
-- **Redis transaction:** `pipeline(transaction=True)` groups initial queue and state writes. Redis runs that group together, so a visible new queue item has its state record.
-- **Pydantic validation:** FastAPI converts JSON into `SubmitTaskRequest`; the model rejects unsupported names, unsafe payload shapes, and expensive ranges before a worker sees them.
-- **Polling:** the browser calls `/stats` and `/tasks/recent` every three seconds. It is simple to follow and avoids a WebSocket dependency.
-
-## Important functions and flow
-
-1. `submit_task` in `main.py` creates a `Task` and calls `enqueue_task(..., is_new=True)`.
-2. `enqueue_task` in `common/redis_queue.py` runs a Redis transaction that writes the queue entry, task JSON, status index, and recent index.
-3. `worker_loop` pulls the next priority task with `dequeue_task`.
-4. `process_task` marks it `RUNNING`, calls `execute_handler`, then saves `COMPLETED` plus the result—or applies a retry/failure transition.
-5. The dashboard reads `/stats`, `/tasks/recent`, and `/tasks/{id}`; it never invents its own statistics.
+- **Lexicographic sorted-set tie-break:** Redis sorts equal scores by member text. Sentinel gives every member score `0`, then puts inverted priority and a zero-padded Redis sequence in that text.
+- **Monotonic sequence:** Redis `INCR` returns a unique increasing number. It provides FIFO order without trusting system-clock precision.
+- **Retry versus attempt:** `retries` is the number of retries already scheduled (maximum 3). `attempts` counts all executions, including the initial one (maximum 4).
+- **RETRYING state:** This task has failed an attempt and is waiting inside a worker's 2/4/8-second backoff. It is not currently in the queue.
+- **AOF:** Redis appends write operations to disk. The named Docker volume makes that disk data survive normal container recreation.
+- **Health check:** Compose waits until `redis-cli ping` works before launching the API and workers.
 
 ## Before and after
 
 | Before | After |
 | --- | --- |
-| Queue member contained whole task JSON | Queue contains ID; Redis has one current task record per ID |
-| Random success/failure simulation only | Four named, safe task types with real results |
-| Status string only | Status, result, error, retries, and timings are retained |
-| Submission could write queue then status separately | Initial writes use one Redis transaction |
-| No task lookup or UI | Lookup, bounded recent list, and dashboard |
-| Fixed worker container name blocked scaling | Worker replicas can be created by Compose |
-| README claimed delivery/crash safety | README explicitly describes what is and is not guaranteed |
+| Numeric score mixed a fixed priority multiplier and timestamp | Same score plus deterministic priority/sequence member encoding |
+| Equal priorities only approximately FIFO | Equal priorities strictly FIFO while sequence is within Redis's 64-bit range |
+| Final failure reported four retries | Final failure correctly reports three retries and four attempts |
+| Failed task appeared `RUNNING` during a retry delay | `RETRYING` records error and next-attempt time before sleeping |
+| Redis data disappeared on normal container recreation | AOF + named volume retain data, subject to Redis durability limitations |
+| Dashboard hid timestamps/attempts and lacked demos | Dashboard shows lifecycle details and loads preset scenarios |
 
-## Interview questions to practise
+## Execution flow to remember
 
-1. Why does a Redis sorted set fit a priority queue, and what determines FIFO order here?
-2. What does the Redis transaction make atomic, and what failure window remains?
-3. Why is `ZPOPMIN` alone insufficient for worker-crash recovery?
-4. Why does the handler registry improve safety compared with accepting a command or Python expression?
-5. What does a retry count mean? Why does this implementation block a worker during backoff?
-6. How would you add stronger recovery without over-engineering the first version?
-7. Why poll the API instead of using WebSockets for this dashboard?
-8. How does removing `container_name` enable `docker compose --scale`?
+1. API validates a request and creates a `Task` with zero retries/attempts.
+2. Redis issues a sequence; a transaction saves task state and the queue member.
+3. A worker uses atomic `ZPOPMIN`, then saves `RUNNING` and increments attempts.
+4. Handler success stores result and `COMPLETED`.
+5. Handler failure either saves `RETRYING`, sleeps, and requeues—or saves `FAILED` if all retries were used.
+
+## Concepts worth revising
+
+Redis sorted sets, `INCR`, `ZPOPMIN`, transactions/pipelines, AOF persistence, Docker volumes, health checks, producer/consumer queues, idempotency, at-least-once delivery, and priority starvation.

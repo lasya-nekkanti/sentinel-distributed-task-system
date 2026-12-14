@@ -50,8 +50,8 @@ class SubmitTaskRequest(BaseModel):
             failures = payload.get("failures_before_success", 0)
             if type(duration) not in {int, float} or not 0 <= duration <= 5:
                 raise ValueError("duration_seconds must be a number from 0 to 5")
-            if type(failures) is not int or not 0 <= failures <= 3:
-                raise ValueError("failures_before_success must be an integer from 0 to 3")
+            if type(failures) is not int or not 0 <= failures <= 4:
+                raise ValueError("failures_before_success must be an integer from 0 to 4")
             if "message" in payload and (not isinstance(payload["message"], str) or len(payload["message"]) > 200):
                 raise ValueError("message must be a string of at most 200 characters")
         return self
@@ -67,7 +67,9 @@ class TaskResponse(BaseModel):
     task_type: str
     payload: Dict[str, Any]
     priority: int
+    sequence: int
     retries: int
+    attempts: int
     status: str
     created_at: float
     updated_at: float
@@ -75,12 +77,14 @@ class TaskResponse(BaseModel):
     error: Optional[str] = None
     started_at: Optional[float] = None
     completed_at: Optional[float] = None
+    next_attempt_at: Optional[float] = None
 
 
 class StatsResponse(BaseModel):
     total_submitted: int
     queued: int
     running: int
+    retrying: int
     completed: int
     failed: int
     tasks_in_queue: int
@@ -102,7 +106,8 @@ async def dashboard() -> FileResponse:
 async def submit_task(request: SubmitTaskRequest) -> SubmitTaskResponse:
     now = time.time()
     task = Task(id=str(uuid.uuid4()), task_type=request.task_type, payload=request.payload,
-                priority=request.priority, retries=0, status="QUEUED", created_at=now, updated_at=now)
+                priority=request.priority, sequence=0, retries=0, attempts=0, status="QUEUED",
+                created_at=now, updated_at=now)
     await asyncio.to_thread(enqueue_task, task, is_new=True)
     return SubmitTaskResponse(task_id=task.id, status=task.status)
 
@@ -125,6 +130,6 @@ async def get_system_stats() -> StatsResponse:
     raw_stats = await asyncio.to_thread(get_stats)
     counts = raw_stats["status_counts"]
     total = sum(counts.values())
-    return StatsResponse(total_submitted=total, queued=counts["QUEUED"], running=counts["RUNNING"],
+    return StatsResponse(total_submitted=total, queued=counts["QUEUED"], running=counts["RUNNING"], retrying=counts["RETRYING"],
                          completed=counts["COMPLETED"], failed=counts["FAILED"], tasks_in_queue=raw_stats["queue_size"],
                          total_tasks_submitted=total, completed_tasks=counts["COMPLETED"], failed_tasks=counts["FAILED"])

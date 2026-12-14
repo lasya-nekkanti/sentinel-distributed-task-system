@@ -27,6 +27,7 @@ def sha256_hash(payload: Dict[str, Any], retries: int) -> Dict[str, Any]:
 
 
 def simulate(payload: Dict[str, Any], retries: int) -> Dict[str, Any]:
+    """A deterministic demo workload; failures_before_success=4 exhausts retries."""
     duration = payload.get("duration_seconds", 1)
     time.sleep(duration)
     if retries < payload.get("failures_before_success", 0):
